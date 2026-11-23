@@ -31,7 +31,6 @@ local STATE = behavior_state.new_behavior("pve", {
     build_failures = {},
     build_retry_after = {},
     build_reposition_until = {},
-    human_equip_retry_at = {},
     equip_retry_at = {},
     builder_overload_retry_at = {},
     spawn_evolve_attempt_time = {},
@@ -39,10 +38,12 @@ local STATE = behavior_state.new_behavior("pve", {
     boss_epoch = {},
 }, {
     "alien_target_lock", "alien_combat_until", "builder_assignment", "roles", "build_failures",
-    "build_retry_after", "build_reposition_until", "human_equip_retry_at", "equip_retry_at",
+    "build_retry_after", "build_reposition_until",
+    "equip_retry_at",
     "builder_overload_retry_at",
     "spawn_evolve_attempt_time", "tasks",
 })
+local SUPPLY = require("bots/resupply.lua").new(STATE.equip_retry_at)
 
 local PVE_MAX_BUILDERS = 3
 local PVE_BUILD_JITTER_MS = 5000
@@ -436,7 +437,15 @@ local function builder_count(team_name, team_snapshot, number)
 
     for entity_num, assigned_team in pairs(STATE.builder_assignment) do
         if entity_num ~= number and assigned_team == team_name then
-            count = count + 1
+            local entity = sgame.entity[entity_num]
+            local client = entity and entity.client
+            if client and client.health > 0
+                and common.is_human(entity.team) == common.is_human(team_name)
+                and common.is_alien(entity.team) == common.is_alien(team_name) then
+                count = count + 1
+            else
+                clear_builder_assignment(entity_num)
+            end
         end
     end
 
@@ -564,8 +573,13 @@ local function builder_needed(team_name, number, team_snapshot, level, selected_
 end
 
 local function main_buildable_missing(team_name, team_snapshot)
-    local main = is_human(team_name) and "reactor" or is_alien(team_name) and "overmind" or nil
+    local main = cache.main_buildable_name(team_name)
     return main ~= nil and team_snapshot and (team_snapshot.buildables[main] or 0) == 0
+end
+
+local function is_recovery_builder_candidate(team_name, number)
+    local bots = cache.team_bot_numbers(team_name)
+    return bots[1] == number
 end
 
 local function can_convert_to_builder_now(team, client, level)
@@ -580,12 +594,13 @@ end
 local function wants_builder(team_name, number, team_snapshot, level, builder, selected_buildable)
     if main_buildable_missing(team_name, team_snapshot) and selected_buildable == (is_human(team_name) and "reactor" or "overmind") then
         if has_builder_assignment(number, team_name) then
-            return true
+            return is_recovery_builder_candidate(team_name, number)
         end
 
         -- One builder can restore the missing main structure. Leave the other
         -- alien bots free to evolve and fight.
-        if builder_count(team_name, team_snapshot, number) == 0 then
+        if builder_count(team_name, team_snapshot, number) == 0
+            and is_recovery_builder_candidate(team_name, number) then
             assign_builder(number, team_name)
             return true
         end
@@ -616,10 +631,11 @@ end
 local function wants_builder_spawn(team_name, number, team_snapshot, level, selected_buildable)
     if main_buildable_missing(team_name, team_snapshot) and selected_buildable == (is_human(team_name) and "reactor" or "overmind") then
         if has_builder_assignment(number, team_name) then
-            return true
+            return is_recovery_builder_candidate(team_name, number)
         end
 
-        if builder_count(team_name, team_snapshot, number) == 0 then
+        if builder_count(team_name, team_snapshot, number) == 0
+            and is_recovery_builder_candidate(team_name, number) then
             assign_builder(number, team_name)
             return true
         end
@@ -764,53 +780,15 @@ end
 
 local maybe_fight
 
-local function has_human_ammo(client, weapon_attr)
-    if not weapon_attr or weapon_attr.ammo <= 0 then
-        return true
-    end
-
-    return (client.ammo or 0) > 0
-end
-
-local function out_of_human_ammo(client, weapon_attr)
-    if not weapon_attr or weapon_attr.ammo <= 0 then
-        return false
-    end
-
-    return (client.ammo or 0) <= 0
-end
-
-local function human_armoury_distance(mind)
-    return building_distance(mind, "arm")
-end
-
-local function human_resupply_phase(number, level, client, weapon_attr, mind)
-    local target = common.human_resupply_target(level, mind, client, weapon_attr)
-    if not target or (target == "arm" and not common.can_attempt_purchase(client)) then
-        return nil
-    end
-    if target == "arm" then
-        local armoury_distance = human_armoury_distance(mind)
-        if armoury_distance and armoury_distance <= 100 then
-            return "equip"
-        end
-
-        return "move_to_arm"
-    end
-
-    if target == "medistat" then
-        return "move_to_medistat"
-    end
-
-    return nil
-end
-
 local function maybe_retire_builder(team, number, client, builder, wants_build, level, ctx, mind)
     if not builder or wants_build then
         return STATUS_FAILURE
     end
 
     if is_human(team) then
+        if not cache.main_buildable_up(team, mind) then
+            return STATUS_FAILURE
+        end
         if human_repair_target(mind) then
             return STATUS_FAILURE
         end
@@ -846,7 +824,7 @@ local maybe_extinguish_fire = common.maybe_extinguish_fire
 
 local function maybe_evolve(self, team, client, builder, health_frac, ctx, level, mind, enemy_visible,
     post_spawn_attempt)
-    if not is_alien(team) then
+    if not is_alien(team) or not cache.main_buildable_up(team, mind) then
         return STATUS_FAILURE
     end
 
@@ -1006,67 +984,6 @@ local function maybe_reload(team, client, weapon_attr, level, ctx, mind, enemy_v
     return ctx:reload()
 end
 
-local function maybe_equip(team, number, client, level, ctx)
-    if not is_human(team) then
-        return STATUS_FAILURE
-    end
-
-    if has_builder_assignment(number) then
-        return STATUS_FAILURE
-    end
-
-    return common.equip_and_buy_overload(client, ctx, STATE.equip_retry_at, number, level.time)
-end
-
-local function should_equip(state)
-    if not is_human(state.team)
-        or has_builder_assignment(state.number)
-        or recently_attacked(state.level, state.mind, 2000) then
-        return false
-    end
-
-    local no_ammo = out_of_human_ammo(state.client, state.weapon_attr)
-    local just_spawned = state.mind.spawnTime
-        and elapsed_since(state.level.time, state.mind.spawnTime) <= 5000
-    local armoury_distance = human_armoury_distance(state.mind)
-    local armoury_nearby = armoury_distance ~= nil and armoury_distance < 500
-    local spawn_equip = just_spawned
-    local heal_equip = state.health_frac < 0.4 and armoury_nearby
-
-    return no_ammo or spawn_equip or heal_equip
-end
-
-local function maybe_resupply_human(team, number, level, client, weapon_attr, mind, ctx)
-    if not is_human(team) then
-        return STATUS_FAILURE
-    end
-
-    if has_builder_assignment(number) or client.weapon == "ckit" then
-        return STATUS_FAILURE
-    end
-
-    local phase = human_resupply_phase(number, level, client, weapon_attr, mind)
-    if phase == "equip" then
-        return common.equip_and_buy_overload(client, ctx, STATE.equip_retry_at, number, level.time)
-    end
-
-    if phase == "move_to_arm" then
-        local status = ctx:roamInRadius("arm", 1500)
-        if status ~= STATUS_FAILURE then
-            return status
-        end
-    end
-
-    if phase == "move_to_medistat" then
-        local status = ctx:roamInRadius("medistat", 1500)
-        if status ~= STATUS_FAILURE then
-            return status
-        end
-    end
-
-    return STATUS_FAILURE
-end
-
 local function maybe_rush(builder, base_rush_score, ctx)
     if builder or base_rush_score <= 0.5 then
         return STATUS_FAILURE
@@ -1128,7 +1045,8 @@ local function run_builder_task(task, state, ctx)
         return STATUS_FAILURE
     end
 
-    if is_human(state.team) and state.builder and (state.client.credits or 0) > 0 then
+    if is_human(state.team) and cache.main_buildable_up(state.team, state.mind)
+        and state.builder and (state.client.credits or 0) > 0 then
         local retry_at = STATE.builder_overload_retry_at[state.number]
         if not retry_at or retry_at <= state.level.time then
             local status = common.buy_overload_upgrades(state.client, ctx)
@@ -1158,11 +1076,6 @@ local function run_builder_task(task, state, ctx)
             local status = nil
 
             status = maybe_reload(state.team, state.client, state.weapon_attr, state.level, ctx, state.mind, state.enemy_visible)
-            if status ~= STATUS_FAILURE then
-                return status
-            end
-
-            status = maybe_resupply_human(state.team, state.number, state.level, state.client, state.weapon_attr, state.mind, ctx)
             if status ~= STATUS_FAILURE then
                 return status
             end
@@ -1327,43 +1240,6 @@ local function new_attack_task()
     }
 end
 
-local function new_equip_task()
-    return {
-        run = function(task, state, ctx)
-            if not should_equip(state) then
-                return STATUS_FAILURE
-            end
-
-            if task.retry_at and task.retry_at > state.level.time then
-                return STATUS_RUNNING
-            end
-
-            if out_of_human_ammo(state.client, state.weapon_attr)
-                and not recently_attacked(state.level, state.mind, 2000) then
-                local status = maybe_resupply_human(
-                    state.team, state.number, state.level, state.client, state.weapon_attr, state.mind, ctx)
-                if status ~= STATUS_FAILURE then
-                    return status
-                end
-            end
-
-            local status = maybe_equip(state.team, state.number, state.client, state.level, ctx)
-            if status ~= STATUS_FAILURE then
-                return status
-            end
-
-            status = maybe_resupply_human(
-                state.team, state.number, state.level, state.client, state.weapon_attr, state.mind, ctx)
-            if status ~= STATUS_FAILURE then
-                return status
-            end
-
-            task.retry_at = state.level.time + 1000
-            return STATUS_RUNNING
-        end,
-    }
-end
-
 local function run_roam_task(task, state, ctx)
     if is_alien(state.team) then
         local status = maybe_extinguish_fire(state.team, state.client, ctx)
@@ -1415,7 +1291,7 @@ local function run_roam_task(task, state, ctx)
         return status
     end
 
-    status = maybe_resupply_human(state.team, state.number, state.level, state.client, state.weapon_attr, state.mind, ctx)
+    status = SUPPLY.resupply(state, ctx)
     if status ~= STATUS_FAILURE then
         return status
     end
@@ -1528,10 +1404,6 @@ local function assign_role(state)
 end
 
 select_task = function(state)
-    if should_equip(state) then
-        return new_equip_task()
-    end
-
     if state.wants_build then
         return new_builder_task()
     end
@@ -1564,6 +1436,7 @@ return function(self, ctx)
     local selected_buildable = choose_pve_buildable(team, team_snapshot)
 
     if should_spawn(self, PMF_QUEUED) then
+        SUPPLY.reset(self.number)
         clear_alien_target_lock(number)
         clear_alien_combat_latch(number)
         clear_task(number)
@@ -1620,6 +1493,17 @@ return function(self, ctx)
         clear_builder_assignment(number)
     end
 
+    if is_human(team)
+        and wants_build
+        and has_builder_assignment(number, team)
+        and is_recovery_builder_candidate(team, number)
+        and not builder
+        and main_buildable_missing(team, team_snapshot)
+        and not cache.has_teammate_weapon(team, "ckit", number)
+        and (team_snapshot.buildables.telenode or 0) > 0 then
+        return ctx:suicide()
+    end
+
     local status = maybe_retire_builder(team, number, client, builder, wants_build, level, ctx, mind)
     if status ~= STATUS_FAILURE then
         clear_build_failure_state(number)
@@ -1665,6 +1549,12 @@ return function(self, ctx)
         if status ~= STATUS_FAILURE then
             return status
         end
+    end
+
+    local supply_status = SUPPLY.tick(state, ctx)
+    if supply_status ~= STATUS_FAILURE then
+        clear_task(state.number)
+        return supply_status
     end
 
     local task = current_task(number)

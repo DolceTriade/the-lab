@@ -32,6 +32,7 @@ local STATE = behavior_state.new_behavior("default", {
     rush_retry_at = {},
     tasks = {},
 }, { "alien_target_lock", "alien_combat_until", "equip_retry_at", "rush_retry_at", "tasks" })
+local SUPPLY = require("bots/resupply.lua").new(STATE.equip_retry_at)
 
 local function enemy_seen_recently(level, mind, duration)
     return mind.enemyLastSeen and mind.enemyLastSeen > 0
@@ -263,6 +264,10 @@ local function main_building_name(team)
     return nil
 end
 
+local function main_building_missing(name, team_snapshot)
+    return name and team_snapshot and (team_snapshot.buildables[name] or 0) == 0
+end
+
 local function is_builder(team, client)
     if is_alien(team) then
         return client.class == "builder" or client.class == "builderupg"
@@ -380,10 +385,7 @@ local function builder_needed(team_name, number, team_snapshot, level, already_b
     end
 
     local level_time = sgame.level.match_time
-    local main_buildable = is_alien(team_name) and "overmind"
-        or is_human(team_name) and "reactor"
-    local restoring_main = main_buildable ~= nil
-        and (team_snapshot.buildables[main_buildable] or 0) == 0
+    local restoring_main = main_building_missing(main_building_name(team_name), team_snapshot)
     local chosen_cost = cache.chosen_buildable_cost(team_name)
     local usable_build_points = cache.usable_build_points(team_name)
     local team_key = is_alien(team_name) and "aliens" or "humans"
@@ -633,6 +635,15 @@ local function maybe_builder_behavior(team, number, client, builder, wants_build
     end
 
     local anchor = main_building_name(team)
+    local restoring_main = main_building_missing(anchor, cache.team(team))
+    if builder and restoring_main then
+        local status = ctx:buildNow(anchor)
+        if status ~= STATUS_FAILURE then
+            return status
+        end
+        return ctx:roam()
+    end
+
     local anchor_target = anchor and mind:closestBuilding(anchor) or nil
     local anchor_distance = anchor_target and anchor_target.distance or nil
 
@@ -642,7 +653,7 @@ local function maybe_builder_behavior(team, number, client, builder, wants_build
     end
 
     if anchor_distance == nil or anchor_distance > BUILDER_ANCHOR_RADIUS then
-        if anchor then
+        if anchor and not restoring_main then
             return ctx:roamInRadius(anchor, BUILDER_ANCHOR_RADIUS)
         end
         return ctx:roam()
@@ -652,7 +663,7 @@ local function maybe_builder_behavior(team, number, client, builder, wants_build
         return maybe_build(builder, team, ctx)
     end
 
-    if anchor then
+    if anchor and not restoring_main then
         status = ctx:roamInRadius(anchor, BUILDER_ANCHOR_RADIUS)
         if status ~= STATUS_FAILURE then
             return status
@@ -856,39 +867,6 @@ local function maybe_reload(team, client, weapon_attr, level, ctx, mind, enemy_v
     return ctx:reload()
 end
 
-local function maybe_return_for_ammo(team, number, client, weapon_attr, level, mind, ctx)
-    if not is_human(team) or client.weapon == "ckit" then
-        return STATUS_FAILURE
-    end
-    local target = common.human_resupply_target(level, mind, client, weapon_attr)
-    if not target or (target == "arm" and not common.can_attempt_purchase(client)) then
-        return STATUS_FAILURE
-    end
-    local building = mind:closestBuilding(target)
-    if not building then
-        return STATUS_FAILURE
-    end
-    if building.distance and building.distance <= 100 then
-        if target == "arm" then
-            return equip_and_buy_overload_for_bot(number, client, ctx)
-        end
-        local status = ctx:heal()
-        return status ~= STATUS_FAILURE and status or STATUS_RUNNING
-    end
-    return ctx:moveTo(target)
-end
-
-local function maybe_equip(team, number, client, level, ctx, mind, enemy_visible)
-    if not is_human(team) or client.weapon == "ckit" or enemy_visible
-        or not common.can_attempt_purchase(client)
-        or enemy_seen_recently(level, mind, 3000)
-        or human_repair_target(mind) then
-        return STATUS_FAILURE
-    end
-
-    return equip_and_buy_overload_for_bot(number, client, ctx)
-end
-
 local function maybe_flee_human(team, weapon, enemy_visible, ctx)
     if not is_human(team) or weapon ~= "ckit" or not enemy_visible then
         return STATUS_FAILURE
@@ -1023,9 +1001,9 @@ local function run_roam_task(task, state, ctx)
             return status
         end
 
-        if state.builder then
-            local anchor = main_building_name(state.team)
-            return anchor and ctx:roamInRadius(anchor, BUILDER_ANCHOR_RADIUS) or STATUS_FAILURE
+        local anchor = main_building_name(state.team)
+        if state.builder and anchor and not main_building_missing(anchor, state.team_snapshot) then
+            return ctx:roamInRadius(anchor, BUILDER_ANCHOR_RADIUS)
         end
         return ctx:roam()
     end
@@ -1041,18 +1019,12 @@ local function run_roam_task(task, state, ctx)
         return status
     end
 
-    status = maybe_return_for_ammo(state.team, state.number, state.client, state.weapon_attr,
-        state.level, state.mind, ctx)
+    status = SUPPLY.resupply(state, ctx)
     if status ~= STATUS_FAILURE then
         return status
     end
 
     status = maybe_reload(state.team, state.client, state.weapon_attr, state.level, ctx, state.mind, state.enemy_visible)
-    if status ~= STATUS_FAILURE then
-        return status
-    end
-
-    status = maybe_equip(state.team, state.number, state.client, state.level, ctx, state.mind, state.enemy_visible)
     if status ~= STATUS_FAILURE then
         return status
     end
@@ -1072,9 +1044,9 @@ local function run_roam_task(task, state, ctx)
         return status
     end
 
-    if state.builder then
-        local anchor = main_building_name(state.team)
-        return anchor and ctx:roamInRadius(anchor, BUILDER_ANCHOR_RADIUS) or STATUS_FAILURE
+    local anchor = main_building_name(state.team)
+    if state.builder and anchor and not main_building_missing(anchor, state.team_snapshot) then
+        return ctx:roamInRadius(anchor, BUILDER_ANCHOR_RADIUS)
     end
     return ctx:roam()
 end
@@ -1115,6 +1087,7 @@ return function(self, ctx)
     local team_snapshot = cache.team(team)
 
     if should_spawn(self, PMF_QUEUED) then
+        SUPPLY.reset(self.number)
         clear_alien_target_lock(number)
         clear_alien_combat_latch(number)
         STATE.rush_retry_at[number] = nil
@@ -1193,6 +1166,12 @@ return function(self, ctx)
         mind = mind,
     }
 
+    local supply_status = SUPPLY.tick(state, ctx)
+    if supply_status ~= STATUS_FAILURE then
+        clear_task(state.number)
+        return supply_status
+    end
+
     local task = current_task(number)
     if task then
         status = maybe_preempt_task(state, ctx)
@@ -1207,15 +1186,6 @@ return function(self, ctx)
                 return status
             end
         end
-    end
-
-    -- Give idle human bots a chance to complete their loadout before starting
-    -- another task.  Previously equip was only reached after the newly
-    -- started task had failed, so long-running tasks could prevent bots with
-    -- enough credits from ever attempting to buy armor or other equipment.
-    status = maybe_equip(state.team, state.number, state.client, state.level, ctx, state.mind, state.enemy_visible)
-    if status ~= STATUS_FAILURE then
-        return status
     end
 
     task = start_task(number, select_task(state))
