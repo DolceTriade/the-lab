@@ -206,7 +206,7 @@ function TowerDefense:startWave()
     self:forceBotEvo('level' .. self.wave)
     local cmd = ''
     for _ = 0, 16 do
-        cmd = cmd .. 'bot add * a 6 attack\n'
+        cmd = cmd .. 'bot add * a 6 towerdefense.bt\n'
     end
     Cmd.exec(cmd)
     sgame.level.aliens.momentum = 300
