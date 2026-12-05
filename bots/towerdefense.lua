@@ -9,6 +9,8 @@ local cache = require("bots/cache.lua")
 local is_alien = common.is_alien
 local is_human = common.is_human
 local should_spawn = common.should_spawn
+local try_evolve_targets = common.try_evolve_targets
+local ALIEN_EVOLVE_TARGETS = common.ALIEN_EVOLVE_TARGETS
 
 local function assault_targets(team)
 	if is_human(team) then
@@ -64,6 +66,15 @@ return function(self, ctx)
 	local enemy = common.target_entity(mind.bestEnemy)
 	if enemy and ctx:isVisibleEntity(enemy) then
 		local status = ctx:fight()
+		if status ~= STATUS_FAILURE then
+			return status
+		end
+	end
+
+	-- The game enables only the current wave's alien classes. The shared
+	-- evolve list contains combat classes and deliberately excludes builders.
+	if is_alien(self.team) then
+		local status = try_evolve_targets(self, ctx, client, sgame.level, ALIEN_EVOLVE_TARGETS)
 		if status ~= STATUS_FAILURE then
 			return status
 		end

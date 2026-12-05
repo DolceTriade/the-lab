@@ -7,8 +7,15 @@ local TowerDefense = {}
 TowerDefense.__index = TowerDefense
 local bestTime = highscores.BestTime.new()
 
-local MAX_WAVE = 4
+local MAX_WAVE = 5
 local TARGET_KILLS = 100
+local WAVE_CLASSES = {
+    [1] = 'level1',
+    [2] = 'level2',
+    [3] = 'levelfly',
+    [4] = 'level3',
+    [5] = 'level4',
+}
 
 function TowerDefense.new(options)
     options = options or {}
@@ -204,7 +211,7 @@ end
 
 function TowerDefense:startWave()
     self:disableBuilding()
-    self:forceBotEvo('level' .. self.wave)
+    self:forceBotEvo(WAVE_CLASSES[self.wave])
     local cmd = ''
     for _ = 0, 16 do
         cmd = cmd .. 'bot add * a 6 towerdefense\n'
@@ -232,6 +239,9 @@ function TowerDefense:start()
     cvars.set('g_disabledBuildables', 'reactor,telenode')
     cvars.set('g_evolveAroundHumans', '-1')
     cvars.set('g_bot_trafficCost', '1.5')
+    cvars.set('g_bot_buildAliens', '0')
+    cvars.set('g_bot_builder', '0')
+    cvars.set('g_bot_builderupg', '0')
     print('Loaded lua...')
 end
 
