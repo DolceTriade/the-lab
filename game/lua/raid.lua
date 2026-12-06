@@ -98,7 +98,7 @@ function Raid:upgradesWorkflow()
     end
 
     local function giveMoneyA(ent, amount)
-        ent.client.evos = ent.client.evos + amount / 200
+        ent.client.evos = ent.client.evos + amount / 100
     end
 
     local giveMoney = self.pveTeam == 'alien' and giveMoneyA or giveMoneyH

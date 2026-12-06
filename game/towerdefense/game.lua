@@ -16,6 +16,25 @@ local WAVE_CLASSES = {
     [4] = 'level3',
     [5] = 'level4',
 }
+-- Alien bots spawn as level0 and evolve to the active wave's class. Waves 2
+-- and 4 enable their upgraded variants, so budget for those exact targets.
+local WAVE_TARGET_CLASSES = {
+    [1] = 'level1',
+    [2] = 'level2upg',
+    [3] = 'levelfly',
+    [4] = 'level3upg',
+    [5] = 'level4',
+}
+local ALIEN_CLASS_UNLOCKS = {
+    'builderupg',
+    'level2',
+    'level2upg',
+    'level3',
+    'level3upg',
+    'level4',
+    'levelfly',
+}
+local CREDITS_PER_EVO = 100
 
 function TowerDefense.new(options)
     options = options or {}
@@ -175,11 +194,18 @@ function TowerDefense:playerSpawn(ent)
         return
     end
     if ent.team == 'alien' then
-        ent.client.evos = 20
+        local targetClass = Unv.classes[WAVE_TARGET_CLASSES[self.wave]]
+        ent.client.evos = targetClass and targetClass.price / CREDITS_PER_EVO or 0
         ent.die = function(...)
             self:countDeaths(...)
             return true
         end
+    end
+end
+
+function TowerDefense:unlockAlienClasses()
+    for _, class in ipairs(ALIEN_CLASS_UNLOCKS) do
+        sgame.overload.force_unlock('aliens', 'class', class)
     end
 end
 
@@ -232,6 +258,7 @@ function TowerDefense:start()
     end)
 
     self:setupAlienBase()
+    self:unlockAlienClasses()
     self:lockTeam('a')
     cvars.set('g_instantBuilding', '1')
     cvars.set('g_BPInitialBudgetHumans', '9999')
