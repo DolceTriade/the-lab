@@ -11,6 +11,8 @@ local is_human = common.is_human
 local should_spawn = common.should_spawn
 local try_evolve_targets = common.try_evolve_targets
 local ALIEN_EVOLVE_TARGETS = common.ALIEN_EVOLVE_TARGETS
+local COMBAT_RETRY_MS = 5000
+local FAILED_COMBAT_TARGETS = {}
 
 local function assault_targets(team)
 	if is_human(team) then
@@ -48,6 +50,35 @@ local function swarm_target(team, mind, ctx)
 	return ctx:roam()
 end
 
+local function fight_target(self, enemy, ctx)
+	if not enemy then
+		return STATUS_FAILURE
+	end
+
+	local number = self.number
+	local now = sgame.level.time
+	local failed = FAILED_COMBAT_TARGETS[number]
+	if failed and failed.number == enemy.number then
+		if failed.retry_at > now then
+			return STATUS_FAILURE
+		end
+	else
+		failed = nil
+	end
+
+	local status = ctx:fight()
+	if status == STATUS_FAILURE then
+		FAILED_COMBAT_TARGETS[number] = {
+			number = enemy.number,
+			retry_at = now + COMBAT_RETRY_MS,
+		}
+	else
+		FAILED_COMBAT_TARGETS[number] = nil
+	end
+
+	return status
+end
+
 return function(self, ctx)
 	cache.refresh()
 
@@ -64,11 +95,9 @@ return function(self, ctx)
 	-- Keep combat responsive while the strategic objective remains shared by
 	-- every bot on the team.
 	local enemy = common.target_entity(mind.bestEnemy)
-	if enemy and ctx:isVisibleEntity(enemy) then
-		local status = ctx:fight()
-		if status ~= STATUS_FAILURE then
-			return status
-		end
+	local combat_status = fight_target(self, enemy, ctx)
+	if combat_status ~= STATUS_FAILURE then
+		return combat_status
 	end
 
 	-- The game enables only the current wave's alien classes. The shared
