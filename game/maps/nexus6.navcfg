@@ -1,0 +1,3 @@
+// Limit the Tyrant climb allowance for the Nexus6 pipe comparison.
+autojump 0.5
+autojump.level4 0.30
