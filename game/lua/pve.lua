@@ -20,7 +20,7 @@ local BOT_COUNTS = {
 }
 local FREE_MONEY_INTERVALS = {
     [difficulty.EASY] = { start = 60 * 1000, target = 60 * 1000, money = 100 },
-    [difficulty.MEDIUM] = { start = 60 * 1000, target = 60 * 1000, money = 200 },
+    [difficulty.MEDIUM] = { start = 60 * 1000, target = 60 * 1000, money = 300 },
     [difficulty.HARD] = { start = 60 * 1000, target = 60 * 1000, money = 600 },
 }
 
