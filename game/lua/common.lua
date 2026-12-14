@@ -236,6 +236,7 @@ _BOTEQUIP_A_CVARS = {
     level1 = 'g_bot_level1',
     level2 = 'g_bot_level2',
     level2upg = 'g_bot_level2upg',
+    levelfly = 'g_bot_levelfly',
     level3 = 'g_bot_level3',
     level3upg = 'g_bot_level3upg',
     level4 = 'g_bot_level4',
