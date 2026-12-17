@@ -319,7 +319,9 @@ cgame.RegisterPushHandler('scoreboard.modeInfo',function(d)
  local c=rmlui.contexts['hudContext'];local doc=c and c.documents['scoreboard'];local t=doc and doc:GetElementById('modeInfo')
  if not t then return end
  local q=Rocket_QuakeToRML
- local html=([=[<div class='modeinfo-row'><span class='modeinfo-label'>%s</span><span class='modeinfo-value'>%s</span></div><div class='modeinfo-row'><span class='modeinfo-label'>Players:</span><span class='modeinfo-value'>%s</span></div><div class='modeinfo-row'><span class='modeinfo-label'>Bots:</span><span class='modeinfo-value'>%s</span></div>]=]):format(q(d.mode),q(d.summary),q(d.players),q(d.bots))
+ local botCount=tonumber(d.bots) or 0
+ local botSuffix=botCount > 0 and ('^* (+ %d bot%s)'):format(botCount,botCount == 1 and '' or 's') or ''
+ local html=([=[<div class='modeinfo-row'><span class='modeinfo-label'>%s</span><span class='modeinfo-value'>%s</span></div><div class='modeinfo-row'><span class='modeinfo-label'>Players:</span><span class='modeinfo-value'>%s</span></div>]=]):format(q(d.mode),q(d.summary),q((d.players or '')..botSuffix))
  t.inner_rml=html;c:Update()
 end)
 ]]
