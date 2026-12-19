@@ -6,3 +6,5 @@ wallwalk_and_jump = navcons.wallwalk_and_jump(
     { 971, -1841, 120 },
     { 973, -1892, 324 }
 )
+
+wallwalk_to_end = navcons.wallwalk_to_end

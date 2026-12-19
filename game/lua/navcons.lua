@@ -35,7 +35,7 @@ local function create_jump_to_end(speed, vertBoost)
 end
 
 local function wallwalk_to_end(bot, ctx, link, state)
-    if link.atExit then
+    if link.atExit or distance(bot.origin, link.finish) < 50 then
         return constants.STATUS_SUCCESS
     end
 

@@ -1,0 +1,10 @@
+walkableRadiusFactor 0.6
+cellSizeFactor 0.2
+cellHeight.levelfly 0.32
+cellSizeFactor.builder 0.2
+cellSizeFactor.builderupg 0.2
+cellSizeFactor.level2 0.2
+cellSizeFactor.level2upg 0.3
+cellSizeFactor.level3 0.2
+cellSizeFactor.level3upg 0.3
+cellSizeFactor.level4 0.2
