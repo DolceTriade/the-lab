@@ -284,14 +284,127 @@ local function create_jump_to_end(speed, vertBoost)
     end
 end
 
+local function wallwalk_toward(ctx, target)
+    ctx:crouch()
+    ctx:aimAt(target)
+    ctx:moveInDir("forward")
+    return constants.STATUS_RUNNING
+end
+
 local function wallwalk_to_end(bot, ctx, link)
     if link.atExit or distance(bot.origin, link.finish) < 50 then
         return constants.STATUS_SUCCESS
     end
-    ctx:crouch()
-    ctx:aimAt(link.finish)
-    ctx:moveInDir("forward")
-    return constants.STATUS_RUNNING
+    return wallwalk_toward(ctx, link.finish)
+end
+
+local function walk_to_wall_and_wallwalk(bot, ctx, link, state)
+    if link.atExit then
+        return constants.STATUS_SUCCESS
+    end
+    if link.elapsedMs > 10000 then
+        return constants.STATUS_FAILURE
+    end
+
+    local origin = bot.origin
+    local finish = link.finish
+    local normal = bot.client.normal
+    local nx, ny, nz = normal[1], normal[2], normal[3]
+    -- Match the engine's MIN_WALK_NORMAL so ramps stay in the approach phase.
+    local attached = nz < 0.7
+    -- If we fall back below the landing, resume the approach.
+    state.onWall = attached or (state.onWall and origin[3] >= finish[3] - 18)
+    if not state.onWall then
+        if not state.approach then
+            local start = link.start
+            local dx, dy = finish[1] - start[1], finish[2] - start[2]
+            local length = math.sqrt(dx * dx + dy * dy)
+            if length < 0.01 then
+                return constants.STATUS_FAILURE
+            end
+            state.approach = { dx / length, dy / length }
+        end
+        -- Keep going in the same direction even after passing below the exit.
+        local dx, dy = state.approach[1], state.approach[2]
+        local velocity = link.velocity
+        if link.grounded and velocity[1] * dx + velocity[2] * dy < 64 then
+            state.blockedAt = state.blockedAt or link.elapsedMs
+        else
+            state.blockedAt = nil
+        end
+
+        local stalled = state.blockedAt and link.elapsedMs - state.blockedAt >= 150
+        local jump = stalled and not state.triedJump
+        local downhill = ny * dx - nx * dy
+        if stalled and not jump and math.abs(downhill) > 0.1 then
+            -- Keep pressing into the wall while steering uphill along it.
+            local uphill = downhill > 0 and -0.75 or 0.75
+            dx, dy = dx - dy * uphill, dy + dx * uphill
+        end
+        -- Project the horizontal heading onto the current plane in command space.
+        local offset = (nx * dx + ny * dy) / (1 + nz)
+        local target = { origin[1] + 1024 * (dx - nx * offset),
+            origin[2] + 1024 * (dy - ny * offset), origin[3] }
+        if jump then
+            state.triedJump = true
+            -- Jump and crouch share upmove. Keep forward held and let the
+            -- next command reapply crouch for airborne attachment.
+            ctx:aimAt(target)
+            ctx:moveInDir("forward")
+            ctx:jump()
+            return constants.STATUS_RUNNING
+        end
+        return wallwalk_toward(ctx, target)
+    end
+
+    state.blockedAt = nil
+    state.triedJump = nil
+    local target = finish
+    if nz <= -0.999 then
+        if state.wallNormal then
+            if not state.ceilingHeading then
+                local dx, dy = finish[1] - origin[1], finish[2] - origin[2]
+                local wallX, wallY = state.wallNormal[1], state.wallNormal[2]
+                if dx * wallX + dy * wallY <= 0 then
+                    dx, dy = wallX, wallY
+                end
+                -- The engine rotates the ceiling view 180 degrees around
+                -- the wall-to-ceiling seam. Reflect the heading about that axis.
+                local alongNormal = dx * wallX + dy * wallY
+                local x, y = dx - 2 * alongNormal * wallX, dy - 2 * alongNormal * wallY
+                local length = math.sqrt(x * x + y * y)
+                state.ceilingHeading = { 1024 * x / length, 1024 * y / length }
+            end
+            -- Keep moving past the point below the exit to clear the lip.
+            target = { origin[1] + state.ceilingHeading[1], origin[2] + state.ceilingHeading[2], origin[3] }
+        end
+    elseif attached then
+        if state.ceilingHeading then
+            local velocity = link.velocity
+            local outward = velocity[1] * nx + velocity[2] * ny + velocity[3] * nz
+            if outward > 0 then
+                -- At an outside corner the old ceiling momentum can pull
+                -- the bot off the new face before climb movement clips it.
+                bot.velocity = { velocity[1] - nx * outward,
+                    velocity[2] - ny * outward, velocity[3] - nz * outward }
+            end
+        end
+        local normalLength = math.sqrt(nx * nx + ny * ny)
+        state.wallNormal = { nx / normalLength, ny / normalLength }
+        state.ceilingHeading = nil
+        local dx, dy, dz = finish[1] - origin[1], finish[2] - origin[2], finish[3] - origin[3]
+        -- Undo the wallwalk view rotation. The horizontal components in
+        -- command space become the direction along the surface.
+        local offset = (nx * dx + ny * dy + nz * dz + dz) / (1 + nz)
+        local x, y = dx - nx * offset, dy - ny * offset
+        local length = math.sqrt(x * x + y * y)
+        if length > 0.01 then
+            -- Aim far enough that the eye offset barely affects the heading.
+            target = { origin[1] + 1024 * x / length, origin[2] + 1024 * y / length, origin[3] }
+        end
+    end
+
+    return wallwalk_toward(ctx, target)
 end
 
 local function wallwalk_and_jump(offset, wallPoint, climbPoint)
@@ -358,6 +471,7 @@ return {
     define_lift = define_lift,
     create_jump_to_end = create_jump_to_end,
     wallwalk_to_end = wallwalk_to_end,
+    walk_to_wall_and_wallwalk = walk_to_wall_and_wallwalk,
     wallwalk_and_jump = wallwalk_and_jump,
     jumppad = jumppad,
 }
